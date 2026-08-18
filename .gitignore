@@ -1,0 +1,3 @@
+*.epub
+bookmark.json
+node_modules/
