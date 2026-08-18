@@ -50,10 +50,7 @@ class Day1ImageEreaderSimulator:
         self.update_virtual_screen()
 
     def generate_layout_engine(self):
-        """Processes the EPUB file element by element to build text and image pages."""
         pages = []
-        
-        # Calculate text boundaries
         test_line = "M" * 100
         while self.font.getlength(test_line) > (self.width - 30):
             test_line = test_line[:-1]
@@ -65,44 +62,31 @@ class Day1ImageEreaderSimulator:
         
         current_text_lines = []
 
-        # Loop through every internal file inside the EPUB package
         for item in self.book.get_items():
             if item.get_type() == ebooklib.ITEM_DOCUMENT:
                 soup = BeautifulSoup(item.get_content(), 'html.parser')
-                
-                # Walk through the HTML structure body line by line
                 for element in soup.find_all(['p', 'h1', 'h2', 'h3', 'img']):
-                    
-                    # CASE 1: The element is an embedded image tag
                     if element.name == 'img':
-                        # If we have leftover text lines waiting, flush them to a page first
                         while current_text_lines:
                             pages.append({"type": "text", "content": current_text_lines[:max_lines]})
                             current_text_lines = current_text_lines[max_lines:]
-                            
-                        # Extract the raw graphic file name from the HTML tag
                         img_src = element.get('src')
-                        # Find the corresponding image data chunk inside the EPUB package
                         for img_item in self.book.get_items():
                             if img_item.get_type() == ebooklib.ITEM_IMAGE and img_src in img_item.get_name():
                                 pages.append({"type": "image", "content": img_item.get_content()})
                                 break
-                                
-                    # CASE 2: The element is a text paragraph or header block
                     else:
                         text_block = element.get_text().strip()
                         if not text_block:
                             continue
                         wrapped = textwrap.wrap(text_block, width=chars_per_line)
                         current_text_lines.extend(wrapped)
-                        current_text_lines.append("") # Empty space between paragraphs
+                        current_text_lines.append("")
                         
-                        # Pack complete line sets into distinct pages
                         while len(current_text_lines) >= max_lines:
                             pages.append({"type": "text", "content": current_text_lines[:max_lines]})
                             current_text_lines = current_text_lines[max_lines:]
 
-        # Catch any trailing text lines at the end of the book
         while current_text_lines:
             pages.append({"type": "text", "content": current_text_lines[:max_lines]})
             current_text_lines = current_text_lines[max_lines:]
@@ -113,12 +97,10 @@ class Day1ImageEreaderSimulator:
         if not self.pages:
             return
             
-        # Create a fresh 1-bit monochrome digital canvas
         canvas = Image.new('1', (self.width, self.height), 255)
         page_data = self.pages[self.current_page]
         
         if page_data["type"] == "text":
-            # RENDER TEXT PAGE
             draw = ImageDraw.Draw(canvas)
             lines = page_data["content"]
             bbox = self.font.getbbox("M")
@@ -130,20 +112,13 @@ class Day1ImageEreaderSimulator:
                 y_cursor += line_height
                 
         elif page_data["type"] == "image":
-            # RENDER IMAGE PAGE
-            # Read the raw byte array data directly out of the memory cache stack
             raw_img = Image.open(io.BytesIO(page_data["content"]))
-            
-            # Convert image to pure greyscale/monochrome layout style to match E-ink panels
             raw_img = ImageOps.contain(raw_img, (self.width - 20, self.height - 40))
             raw_img = raw_img.convert('1')
-            
-            # Center the image perfectly on our canvas frame
             x_offset = (self.width - raw_img.width) // 2
             y_offset = (self.height - raw_img.height) // 2
             canvas.paste(raw_img, (x_offset, y_offset))
 
-        # Add a unified footer to all page layouts
         draw_footer = ImageDraw.Draw(canvas)
         footer = f"Page {self.current_page + 1} of {len(self.pages)}  [<- Prev] [Next ->]"
         draw_footer.text((15, self.height - 20), footer, font=self.font, fill=0)
@@ -162,18 +137,29 @@ class Day1ImageEreaderSimulator:
             self.update_virtual_screen()
 
     def save_bookmark(self):
-        data = {"last_page": self.current_page}
+        bookmarks = {}
+        if os.path.exists(BOOKMARK_FILE):
+            try:
+                with open(BOOKMARK_FILE, "r") as f:
+                    bookmarks = json.load(f)
+            except Exception:
+                bookmarks = {}
+
+        bookmarks[self.epub_path] = self.current_page
+
         with open(BOOKMARK_FILE, "w") as f:
-            json.dump(data, f)
-        print(f"Progress saved! Saved page: {self.current_page + 1}")
+            json.dump(bookmarks, f)
+        print(f"Progress saved for '{self.epub_path}' at page: {self.current_page + 1}")
 
     def load_bookmark(self):
         if os.path.exists(BOOKMARK_FILE):
             try:
                 with open(BOOKMARK_FILE, "r") as f:
-                    data = json.load(f)
-                    print(f"Resuming from previous bookmark: Page {data['last_page'] + 1}")
-                    return data.get("last_page", 0)
+                    bookmarks = json.load(f)
+                    if self.epub_path in bookmarks:
+                        saved_page = bookmarks[self.epub_path]
+                        print(f"Resuming '{self.epub_path}' from Page {saved_page + 1}")
+                        return saved_page
             except Exception:
                 return 0
         return 0
@@ -186,5 +172,28 @@ class Day1ImageEreaderSimulator:
         self.root.mainloop()
 
 if __name__ == "__main__":
-    app = Day1ImageEreaderSimulator("book.epub")
+    # 1. Look inside the current folder for any files ending in .epub
+    epub_files = [f for f in os.listdir(".") if f.endswith(".epub")]
+    
+    if not epub_files:
+        print("Error: No .epub files found in your project folder!")
+        sys.exit(1)
+        
+    if len(epub_files) == 1:
+        target_book = epub_files[0]
+    else:
+        # 2. If there are multiple books, force the terminal to print a selection menu
+        print("\n=== AVAILABLE BOOKS IN FOLDER ===")
+        for index, filename in enumerate(epub_files):
+            print(f"[{index + 1}] {filename}")
+        print("=================================")
+        
+        try:
+            choice = int(input("Type the number of the book you want to read: "))
+            target_book = epub_files[choice - 1]
+        except (ValueError, IndexError):
+            print("Invalid choice. Opening the first book by default.")
+            target_book = epub_files[0]
+
+    app = Day1ImageEreaderSimulator(target_book)
     app.start()
